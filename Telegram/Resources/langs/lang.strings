@@ -9187,9 +9187,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_sr_languages_column_name" = "Language name";
 
 "lng_settings_section_lottie" = "Lottie Animations";
+"lng_settings_section_widgets" = "Widgets";
 "lng_settings_hardened_menu" = "Hardened";
 "lng_settings_hardened_anim_stickers" = "Show animated stickers";
 "lng_settings_hardened_all_lottie" = "All lottie animations";
+"lng_settings_hardened_widgets" = "Widgets (webview virus messages)";
 "lng_hardened_hidden_sticker" = "Virus sticker blocked!";
 
 "lng_rich_paste_toast" = "Pasted as plain text";

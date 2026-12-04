@@ -1561,7 +1561,12 @@ void Runtime::construct(
 //    if (Core::App().settings().disableWidgets()) {
 //        return;
 //    }
+    
 	const auto label = tr::lng_tgw_stopped(tr::now);
+    
+    if (Core::App().settings().disableWidgets()) {
+        return;
+    }
 
 	auto job = Job{
 		.html = _html,

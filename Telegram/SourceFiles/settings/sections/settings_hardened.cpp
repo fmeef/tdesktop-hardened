@@ -81,6 +81,31 @@ void BuildHardenedSectionContent(SectionBuilder &builder) {
             Core::App().saveSettingsDelayed();
         }, all->lifetime());
     }
+    
+    builder.addSubsectionTitle({
+        .id = u"hardened/main"_q,
+        .title = tr::lng_settings_section_widgets(),
+        .keywords = { u"hardened"_q },
+    });
+    
+    const auto widgets = builder.addButton({
+        .id = u"hardened/show_widgets"_q,
+        .title = tr::lng_settings_hardened_widgets(),
+        .toggled = settings->disableWidgetsValue() | rpl::map([](bool checked) {
+            return !checked;
+        }),
+        .keywords = { u"script"_q, u"widgets"_q }
+    });
+    
+    if (widgets) {
+        widgets->toggledValue() | rpl::filter([=](bool checked) {
+            return (settings->disableWidgets() == checked);
+        })
+        | rpl::on_next([=](bool checked) {
+            settings->setDisableWidgets(!checked);
+            Core::App().saveSettingsDelayed();
+        }, widgets->lifetime());
+    }
 }
 
 

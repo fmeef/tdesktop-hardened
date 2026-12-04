@@ -1063,6 +1063,10 @@ public:
         _hideAllLottie = value;
     }
     
+    void setDisableWidgets(bool value) {
+        _disableWidgets = value;
+    }
+    
     bool hideAllLottie() const {
         return _hideAllLottie.current();
     }
