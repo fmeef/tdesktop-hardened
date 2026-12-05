@@ -3117,7 +3117,11 @@ else()
         set(bundle_identifier "net.ballmerlabs.tdesktophardened")
     endif()
     set(bundle_entitlements "Telegram.entitlements")
-    set(output_name "TDesktop Hardened")
+    if (LINUX)
+        set(output_name "Telegram")
+    else()
+        set(output_name "TDesktop Hardened")
+    endif()
 endif()
 
 if (CMAKE_GENERATOR STREQUAL Xcode)
@@ -3174,7 +3178,7 @@ get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if (APPLE
     OR is_multi_config
     OR NOT CMAKE_EXECUTABLE_SUFFIX STREQUAL ""
-    OR NOT "${output_name}" STREQUAL "TDesktop Hardened")
+    OR NOT "${output_name}" STREQUAL "Telegram")
     set(output_folder ${CMAKE_BINARY_DIR})
 else()
     set(output_folder ${CMAKE_BINARY_DIR}/bin)
