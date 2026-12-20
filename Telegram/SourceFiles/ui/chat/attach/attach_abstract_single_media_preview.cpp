@@ -267,7 +267,7 @@ void AbstractSingleMediaPreview::paintEvent(QPaintEvent *e) {
 		p.setBrush(st::msgDateImgBg);
 
 		{
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawEllipse(inner);
 		}
 

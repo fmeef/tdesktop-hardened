@@ -200,6 +200,11 @@ struct SectionShow {
 		copy.childColumn = true;
 		return copy;
 	}
+	[[nodiscard]] SectionShow withStoryBoostsRequired() const {
+		auto copy = *this;
+		copy.storyBoostsRequired = true;
+		return copy;
+	}
 
 	MessageHighlightId highlight;
 	int highlightPartOffsetHint = 0;
@@ -219,6 +224,7 @@ struct SectionShow {
 	bool slideFromBottom = false;
 	bool silentMissingMessage = false;
 	bool fromNews = false;
+	bool storyBoostsRequired = false;
 	Origin origin;
 
 };
@@ -341,6 +347,10 @@ public:
 
 	[[nodiscard]] virtual std::shared_ptr<ChatHelpers::Show> uiShow();
 
+	bool forwardDroppedPost(
+		not_null<Data::Thread*> thread,
+		not_null<const QMimeData*> data);
+
 protected:
 	void fullInfoLoadedHook(not_null<PeerData*> peer);
 
@@ -373,7 +383,7 @@ private:
 
 	void showMessageByLinkResolved(
 		not_null<HistoryItem*> item,
-		const PeerByLinkInfo &info);
+		const SectionShow &params);
 	void showPeerByLinkResolved(
 		not_null<PeerData*> peer,
 		const PeerByLinkInfo &info);
@@ -526,6 +536,9 @@ public:
 	rpl::producer<> gifPauseLevelChanged() const {
 		return _gifPauseLevelChanged.events();
 	}
+	void notifyGifPauseLevelChanged() {
+		_gifPauseLevelChanged.fire({});
+	}
 	bool isGifPausedAtLeastFor(GifPauseReason reason) const;
 	void floatPlayerAreaUpdated();
 
@@ -635,7 +648,8 @@ public:
 
 	void showInNewWindow(
 		SeparateId id,
-		MsgId msgId = ShowAtUnreadMsgId);
+		MsgId msgId = ShowAtUnreadMsgId,
+		const MessageHighlightId &highlight = {});
 
 	void toggleChooseChatTheme(
 		not_null<PeerData*> peer,
@@ -710,7 +724,8 @@ public:
 	void openPeerStory(
 		not_null<PeerData*> peer,
 		StoryId storyId,
-		Data::StoriesContext context);
+		Data::StoriesContext context,
+		bool onlyLive = false);
 	void openPeerStories(
 		PeerId peerId,
 		std::optional<Data::StorySourcesList> list = std::nullopt,
@@ -762,6 +777,7 @@ public:
 	void setHighlightControlId(const QString &id);
 	[[nodiscard]] QString highlightControlId() const;
 	[[nodiscard]] bool takeHighlightControlId(const QString &id);
+	[[nodiscard]] bool takeStoryBoostsRequired();
 	void checkHighlightControl(
 		const QString &id,
 		QWidget *widget,
@@ -892,6 +908,7 @@ private:
 
 	rpl::event_stream<ChatHelpers::FileChosen> _stickerOrEmojiChosen;
 	QPointer<SectionWidget> _activeLayerSection;
+	bool _storyBoostsRequired = false;
 
 	PeerData *_showEditPeer = nullptr;
 	rpl::variable<Data::Folder*> _openedFolder;

@@ -161,7 +161,7 @@ QSize MediaGeneric::countCurrentSize(int newWidth) {
 	return { newWidth, top };
 }
 
-void MediaGeneric::draw(Painter &p, const PaintContext &context) const {
+void MediaGeneric::draw(QPainter &p, const PaintContext &context) const {
 	const auto outer = width();
 	if (outer < st::msgPadding.left() + st::msgPadding.right() + 1) {
 		return;
@@ -172,7 +172,7 @@ void MediaGeneric::draw(Painter &p, const PaintContext &context) const {
 	if (_paintBg) {
 		_paintBg(p, context, this);
 	} else if (_service) {
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		const auto radius = st::msgServiceGiftBoxRadius;
 		p.setPen(Qt::NoPen);
 		p.setBrush(context.st->msgServiceBg());
@@ -443,7 +443,7 @@ MediaGenericTextPart::MediaGenericTextPart(
 }
 
 void MediaGenericTextPart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -472,7 +472,7 @@ void MediaGenericTextPart::draw(
 }
 
 void MediaGenericTextPart::setupPen(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context) const {
 	const auto service = owner->service();
@@ -553,7 +553,7 @@ TextDelimeterPart::TextDelimeterPart(
 }
 
 void TextDelimeterPart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -599,7 +599,7 @@ QSize TextDelimeterPart::countCurrentSize(int newWidth) {
 LambdaGenericPart::LambdaGenericPart(
 	QSize size,
 	Fn<void(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth)> draw)
@@ -608,7 +608,7 @@ LambdaGenericPart::LambdaGenericPart(
 }
 
 void LambdaGenericPart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -637,7 +637,7 @@ StickerInBubblePart::StickerInBubblePart(
 }
 
 void StickerInBubblePart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -743,7 +743,7 @@ DynamicImagePart::DynamicImagePart(
 DynamicImagePart::~DynamicImagePart() = default;
 
 void DynamicImagePart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -820,7 +820,7 @@ StickerWithBadgePart::StickerWithBadgePart(
 }
 
 void StickerWithBadgePart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {
@@ -861,7 +861,7 @@ QSize StickerWithBadgePart::countCurrentSize(int newWidth) {
 }
 
 void StickerWithBadgePart::paintBadge(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context) const {
 	validateBadge(context);
 
@@ -980,7 +980,7 @@ PeerBubbleListPart::PeerBubbleListPart(
 PeerBubbleListPart::~PeerBubbleListPart() = default;
 
 void PeerBubbleListPart::draw(
-		Painter &p,
+		QPainter &p,
 		not_null<const MediaGeneric*> owner,
 		const PaintContext &context,
 		int outerWidth) const {

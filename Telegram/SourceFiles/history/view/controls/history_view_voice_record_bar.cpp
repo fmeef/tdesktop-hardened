@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/compose/compose_show.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "data/components/ephemeral_messages.h"
 #include "data/data_chat_participant_status.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -24,11 +25,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "history/view/controls/history_view_voice_live_text.h"
 #include "history/view/controls/history_view_voice_record_button.h"
+#include "history/view/controls/history_view_voice_record_cut.h"
+#include "history/view/controls/history_view_voice_record_keys.h"
 #include "history/history_item_components.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "mainwidget.h" // MainWidget::stopAndClosePlayer
-#include "mainwindow.h"
 #include "media/audio/media_audio.h"
 #include "media/audio/media_audio_capture.h"
 #include "media/audio/media_audio_edit.h"
@@ -49,7 +51,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animation_value_f.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h" // ShouldSubmit.
 #include "ui/widgets/tooltip.h"
 #include "ui/dynamic_image.h"
@@ -514,37 +515,30 @@ void FillWithMinithumbs(
 		not_null<const Ui::RoundVideoResult*> data,
 		QRect rect,
 		float64 progress) {
-	if (!data->minithumbsCount || !data->minithumbSize || rect.isEmpty()) {
+	const auto count = int(data->minithumbTimes.size());
+	if (!count || !data->minithumbSize || rect.isEmpty()) {
 		return;
 	}
 	const auto size = rect.height();
 	const auto single = data->minithumbSize;
-	const auto perrow = data->minithumbs.width() / single;
 	const auto thumbs = (rect.width() + size - 1) / size;
-	if (!thumbs || !perrow) {
+	if (!thumbs) {
 		return;
 	}
 	for (auto i = 0; i != thumbs - 1; ++i) {
-		const auto index = (i * data->minithumbsCount) / thumbs;
 		p.drawImage(
 			QRect(rect.x() + i * size, rect.y(), size, size),
 			data->minithumbs,
-			QRect(
-				(index % perrow) * single,
-				(index / perrow) * single,
-				single,
-				single));
+			Ui::RoundVideoMinithumbRect((i * count) / thumbs, single));
 	}
 	const auto last = rect.width() - (thumbs - 1) * size;
-	const auto index = ((thumbs - 1) * data->minithumbsCount) / thumbs;
+	const auto cell = Ui::RoundVideoMinithumbRect(
+		((thumbs - 1) * count) / thumbs,
+		single);
 	p.drawImage(
 		QRect(rect.x() + (thumbs - 1) * size, rect.y(), last, size),
 		data->minithumbs,
-		QRect(
-			(index % perrow) * single,
-			(index / perrow) * single,
-			(last * single) / size,
-			single));
+		QRect(cell.topLeft(), QSize((last * single) / size, single)));
 }
 
 [[nodiscard]] QRect DrawLockCircle(
@@ -794,12 +788,14 @@ public:
 		const style::font &font,
 		Fn<void(VoiceLiveText::Trim, bool)> trimChanged);
 
+	void paint(QPainter &p);
 	void requestPaintProgress(float64 progress);
-	[[nodiscard]] QImage grabSendAnimationCache();
-	void setSendAnimationCache(QImage cache);
+	void prepareSendAnimation();
+	void startSendAnimation();
 	[[nodiscard]] rpl::producer<> stopRequests() const;
 	[[nodiscard]] bool trimSelected() const;
 	[[nodiscard]] bool applyTrimBeforeSend();
+	[[nodiscard]] VoiceRecordCut &resumeCut();
 
 	void playPause();
 	[[nodiscard]] std::shared_ptr<Ui::DynamicImage> videoPreview();
@@ -844,6 +840,7 @@ private:
 	[[nodiscard]] float64 trimProgressFromPosition(int x) const;
 	[[nodiscard]] float64 minimumTrimProgress() const;
 	[[nodiscard]] float64 minimumControlTrimProgress() const;
+	[[nodiscard]] crl::time fullDuration() const;
 	[[nodiscard]] crl::time selectedDuration() const;
 	[[nodiscard]] std::optional<TrimRange> selectedTrimRange() const;
 	[[nodiscard]] TrimBoundaries selectedTrimBoundaries() const;
@@ -888,6 +885,7 @@ private:
 	QRect _trimRightHandleRect;
 	float64 _trimLeftProgress = 0.;
 	float64 _trimRightProgress = 1.;
+	VoiceRecordCut _resumeCut;
 
 	::Media::Player::PlayButtonLayout _playPause;
 
@@ -973,252 +971,250 @@ void ListenWrap::init() {
 		updateControlGeometry();
 	}, _lifetime);
 
-	_parent->paintRequest(
-	) | rpl::on_next([=](const QRect &clip) {
-		auto p = QPainter(_parent);
-		auto hq = PainterHighQualityEnabler(p);
-		const auto progress = _showProgress.current();
-		const auto useSendAnimationCache = _useSendAnimationCache
-			&& !_sendAnimationCache.isNull();
-		p.setOpacity(progress);
-		const auto &remove = _st.remove;
-		if (progress > 0. && progress < 1. && !useSendAnimationCache) {
-			remove.icon.paint(p, remove.iconPosition, _parent->width());
-		}
-
-		{
-			const auto hideOffset = _isShowAnimation
-				? 0
-				: anim::interpolate(kHideWaveformBgOffset, 0, progress);
-			const auto deleteIconLeft = remove.iconPosition.x();
-			const auto bgRectRight = anim::interpolate(
-				deleteIconLeft,
-				_send->width(),
-				_isShowAnimation ? progress : 1.);
-			const auto bgRectLeft = anim::interpolate(
-				_parent->width() - deleteIconLeft - _waveformBgRect.height(),
-				remove.width,
-				_isShowAnimation ? progress : 1.);
-			const auto bgRectMargins = style::margins(
-				bgRectLeft - hideOffset,
-				0,
-				bgRectRight + hideOffset,
-				0);
-			const auto bgRect = _waveformBgRect.marginsRemoved(bgRectMargins);
-			const auto radius = st::historyRecordWaveformBgRadius;
-			const auto bgCenterRect = bgRect.marginsRemoved(
-				style::margins(radius, 0, radius, 0));
-			if (useSendAnimationCache) {
-				p.save();
-				p.setClipRect(bgRect);
-				p.drawImage(bgRect.topLeft(), _sendAnimationCache);
-				p.restore();
-				return;
-			}
-			const auto trimGeometry = (progress == 1.)
-				? TrimGeometry{
-					.frame = _trimFrameRect,
-					.leftHandle = _trimLeftHandleRect,
-					.rightHandle = _trimRightHandleRect,
-				}
-				: computeTrimGeometry(bgCenterRect);
-			const auto &trimFrameRect = trimGeometry.frame;
-			const auto &trimLeftHandleRect = trimGeometry.leftHandle;
-			const auto &trimRightHandleRect = trimGeometry.rightHandle;
-
-			if (!_isShowAnimation) {
-				p.setOpacity(progress);
-			} else {
-				p.fillRect(bgRect, _st.bg);
-			}
-			p.setPen(Qt::NoPen);
-			p.setBrush(anim::with_alpha(
-				_st.cancelActive->c,
-				st::historyRecordWaveformOutsideAlpha));
-			p.drawRoundedRect(bgRect, radius, radius);
-			if (canTrim() && !trimFrameRect.isEmpty()) {
-				const auto activeBgRect = trimFrameRect.intersected(bgRect);
-				auto clipPath = QPainterPath();
-				clipPath.addRoundedRect(bgRect, radius, radius);
-				p.save();
-				p.setClipPath(clipPath);
-				if (activeBgRect.isEmpty()) {
-					p.fillRect(bgRect, _st.cancelActive);
-				} else {
-					if (activeBgRect.x() > bgRect.x()) {
-						p.fillRect(
-							QRect(
-								bgRect.x(),
-								bgRect.y(),
-								activeBgRect.x() - bgRect.x(),
-								bgRect.height()),
-							_st.cancelActive);
-					}
-					if (rect::right(activeBgRect) < rect::right(bgRect)) {
-						p.fillRect(
-							QRect(
-								rect::right(activeBgRect) + 1,
-								bgRect.y(),
-								rect::right(bgRect)
-									- rect::right(activeBgRect),
-								bgRect.height()),
-							_st.cancelActive);
-					}
-				}
-				p.restore();
-			}
-
-			// Waveform paint.
-			const auto waveformRect = (progress == 1.)
-				? _waveformFgRect
-				: computeWaveformRect(bgCenterRect);
-			if (!waveformRect.isEmpty()) {
-				const auto playProgress = _playProgress.current();
-				const auto paintWaveform = [&](
-						QRect rect,
-						float64 opacity,
-						const QColor &activeBar,
-						const QColor &inactiveBar) {
-					if (rect.isEmpty() || (opacity <= 0.)) {
-						return;
-					}
-					p.save();
-					p.setClipRect(rect);
-					p.setOpacity(p.opacity() * opacity);
-					if (_data->minithumbs.isNull()) {
-						p.translate(waveformRect.topLeft());
-						PaintWaveform(
-							p,
-							_voiceData.get(),
-							waveformRect.width(),
-							activeBar,
-							inactiveBar,
-							playProgress);
-					} else {
-						FillWithMinithumbs(
-							p,
-							_data,
-							waveformRect,
-							playProgress);
-					}
-					p.restore();
-				};
-				const auto activeWaveformRect = trimFrameRect.intersected(
-					waveformRect);
-				if (canTrim() && !activeWaveformRect.isEmpty()) {
-					const auto outsideOpacity = std::clamp(
-						st::historyRecordWaveformOutsideAlpha,
-						0.,
-						1.);
-					paintWaveform(
-						activeWaveformRect,
-						1.,
-						_activeWaveformBar,
-						_inactiveWaveformBar);
-					paintWaveform(
-						QRect(
-							waveformRect.x(),
-							waveformRect.y(),
-							std::max(
-								0,
-								activeWaveformRect.x() - waveformRect.x()),
-							waveformRect.height()),
-						outsideOpacity,
-						_inactiveWaveformBar,
-						_inactiveWaveformBar);
-					paintWaveform(
-						QRect(
-							rect::right(activeWaveformRect) + 1,
-							waveformRect.y(),
-							std::max(
-								0,
-								rect::right(waveformRect)
-									- rect::right(activeWaveformRect)),
-							waveformRect.height()),
-						outsideOpacity,
-						_inactiveWaveformBar,
-						_inactiveWaveformBar);
-				} else {
-					paintWaveform(
-						waveformRect,
-						1.,
-						_activeWaveformBar,
-						_inactiveWaveformBar);
-				}
-				if (canTrim() && !trimFrameRect.isEmpty()) {
-					p.setPen(Qt::NoPen);
-					const auto inner = st::historyRecordTrimHandleInnerSize;
-					const auto drawInner = [&](const QRect &handle) {
-						const auto width = std::min(
-							inner.width(),
-							handle.width());
-						const auto height = std::min(
-							inner.height(),
-							handle.height());
-						const auto x = handle.x()
-							+ (handle.width() - width) / 2;
-						const auto y = handle.y()
-							+ (handle.height() - height) / 2;
-						p.drawRoundedRect(
-							QRect(x, y, width, height),
-							width / 2.,
-							width / 2.);
-					};
-					p.setBrush(_activeWaveformBar);
-					drawInner(trimLeftHandleRect);
-					drawInner(trimRightHandleRect);
-					p.setBrush(_st.bg);
-					const auto lineTop = trimLeftHandleRect.y();
-					const auto lineHeight = trimLeftHandleRect.height();
-					const auto leftLineX = trimFrameRect.x();
-					const auto rightLineX = rect::right(trimFrameRect);
-					if (lineHeight > 0) {
-						p.fillRect(leftLineX, lineTop, 1, lineHeight, _st.bg);
-						if (rightLineX != leftLineX) {
-							p.fillRect(
-								rightLineX,
-								lineTop,
-								1,
-								lineHeight,
-								_st.bg);
-						}
-					}
-				}
-
-				const auto controlRect = shownControlRect();
-				if (!controlRect.isEmpty()) {
-					p.setPen(Qt::NoPen);
-					p.setBrush(_st.cancelActive);
-					p.drawRoundedRect(
-						controlRect,
-						controlRect.height() / 2.,
-						controlRect.height() / 2.);
-
-					const auto textOpacity = controlTextOpacity(controlRect);
-					if (textOpacity > 0.) {
-						p.save();
-						p.setClipRect(controlRect);
-						p.setOpacity(p.opacity() * textOpacity);
-						p.setFont(_durationFont);
-						p.setPen(st::historyRecordVoiceFgActiveIcon);
-						const auto ascent = _durationFont->ascent;
-						const auto left = controlIconLeft(controlRect)
-							+ controlRect.height();
-						const auto top = controlRect.y()
-							+ (controlRect.height() - ascent) / 2;
-						p.drawText(
-							QRect(left, top, _durationWidth, ascent),
-							style::al_left,
-							_duration);
-						p.restore();
-					}
-				}
-			}
-		}
-	}, _lifetime);
-
 	initPlayButton();
 	initPlayProgress();
+}
+
+void ListenWrap::paint(QPainter &p) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto progress = _showProgress.current();
+	const auto useSendAnimationCache = _useSendAnimationCache
+		&& !_sendAnimationCache.isNull();
+	p.setOpacity(progress);
+	const auto &remove = _st.remove;
+	if (progress > 0. && progress < 1. && !useSendAnimationCache) {
+		remove.icon.paint(p, remove.iconPosition, _parent->width());
+	}
+
+	{
+		const auto hideOffset = _isShowAnimation
+			? 0
+			: anim::interpolate(kHideWaveformBgOffset, 0, progress);
+		const auto deleteIconLeft = remove.iconPosition.x();
+		const auto bgRectRight = anim::interpolate(
+			deleteIconLeft,
+			_send->width(),
+			_isShowAnimation ? progress : 1.);
+		const auto bgRectLeft = anim::interpolate(
+			_parent->width() - deleteIconLeft - _waveformBgRect.height(),
+			remove.width,
+			_isShowAnimation ? progress : 1.);
+		const auto bgRectMargins = style::margins(
+			bgRectLeft - hideOffset,
+			0,
+			bgRectRight + hideOffset,
+			0);
+		const auto bgRect = _waveformBgRect.marginsRemoved(bgRectMargins);
+		const auto radius = st::historyRecordWaveformBgRadius;
+		const auto bgCenterRect = bgRect.marginsRemoved(
+			style::margins(radius, 0, radius, 0));
+		if (useSendAnimationCache) {
+			p.save();
+			p.setClipRect(bgRect);
+			p.drawImage(bgRect.topLeft(), _sendAnimationCache);
+			p.restore();
+			return;
+		}
+		const auto trimGeometry = (progress == 1.)
+			? TrimGeometry{
+				.frame = _trimFrameRect,
+				.leftHandle = _trimLeftHandleRect,
+				.rightHandle = _trimRightHandleRect,
+			}
+			: computeTrimGeometry(bgCenterRect);
+		const auto &trimFrameRect = trimGeometry.frame;
+		const auto &trimLeftHandleRect = trimGeometry.leftHandle;
+		const auto &trimRightHandleRect = trimGeometry.rightHandle;
+
+		if (!_isShowAnimation) {
+			p.setOpacity(progress);
+		} else {
+			p.fillRect(bgRect, _st.bg);
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::with_alpha(
+			_st.cancelActive->c,
+			st::historyRecordWaveformOutsideAlpha));
+		p.drawRoundedRect(bgRect, radius, radius);
+		if (canTrim() && !trimFrameRect.isEmpty()) {
+			const auto activeBgRect = trimFrameRect.intersected(bgRect);
+			auto clipPath = QPainterPath();
+			clipPath.addRoundedRect(bgRect, radius, radius);
+			p.save();
+			p.setClipPath(clipPath);
+			if (activeBgRect.isEmpty()) {
+				p.fillRect(bgRect, _st.cancelActive);
+			} else {
+				if (activeBgRect.x() > bgRect.x()) {
+					p.fillRect(
+						QRect(
+							bgRect.x(),
+							bgRect.y(),
+							activeBgRect.x() - bgRect.x(),
+							bgRect.height()),
+						_st.cancelActive);
+				}
+				if (rect::right(activeBgRect) < rect::right(bgRect)) {
+					p.fillRect(
+						QRect(
+							rect::right(activeBgRect) + 1,
+							bgRect.y(),
+							rect::right(bgRect)
+								- rect::right(activeBgRect),
+							bgRect.height()),
+						_st.cancelActive);
+				}
+			}
+			p.restore();
+		}
+
+		// Waveform paint.
+		const auto waveformRect = (progress == 1.)
+			? _waveformFgRect
+			: computeWaveformRect(bgCenterRect);
+		if (!waveformRect.isEmpty()) {
+			const auto playProgress = _playProgress.current();
+			const auto paintWaveform = [&](
+					QRect rect,
+					float64 opacity,
+					const QColor &activeBar,
+					const QColor &inactiveBar) {
+				if (rect.isEmpty() || (opacity <= 0.)) {
+					return;
+				}
+				p.save();
+				p.setClipRect(rect);
+				p.setOpacity(p.opacity() * opacity);
+				if (_data->minithumbs.isNull()) {
+					p.translate(waveformRect.topLeft());
+					PaintWaveform(
+						p,
+						_voiceData.get(),
+						waveformRect.width(),
+						activeBar,
+						inactiveBar,
+						playProgress);
+				} else {
+					FillWithMinithumbs(
+						p,
+						_data,
+						waveformRect,
+						playProgress);
+				}
+				p.restore();
+			};
+			const auto activeWaveformRect = trimFrameRect.intersected(
+				waveformRect);
+			if (canTrim() && !activeWaveformRect.isEmpty()) {
+				const auto outsideOpacity = std::clamp(
+					st::historyRecordWaveformOutsideAlpha,
+					0.,
+					1.);
+				paintWaveform(
+					activeWaveformRect,
+					1.,
+					_activeWaveformBar,
+					_inactiveWaveformBar);
+				paintWaveform(
+					QRect(
+						waveformRect.x(),
+						waveformRect.y(),
+						std::max(
+							0,
+							activeWaveformRect.x() - waveformRect.x()),
+						waveformRect.height()),
+					outsideOpacity,
+					_inactiveWaveformBar,
+					_inactiveWaveformBar);
+				paintWaveform(
+					QRect(
+						rect::right(activeWaveformRect) + 1,
+						waveformRect.y(),
+						std::max(
+							0,
+							rect::right(waveformRect)
+								- rect::right(activeWaveformRect)),
+						waveformRect.height()),
+					outsideOpacity,
+					_inactiveWaveformBar,
+					_inactiveWaveformBar);
+			} else {
+				paintWaveform(
+					waveformRect,
+					1.,
+					_activeWaveformBar,
+					_inactiveWaveformBar);
+			}
+			if (canTrim() && !trimFrameRect.isEmpty()) {
+				p.setPen(Qt::NoPen);
+				const auto inner = st::historyRecordTrimHandleInnerSize;
+				const auto drawInner = [&](const QRect &handle) {
+					const auto width = std::min(
+						inner.width(),
+						handle.width());
+					const auto height = std::min(
+						inner.height(),
+						handle.height());
+					const auto x = handle.x()
+						+ (handle.width() - width) / 2;
+					const auto y = handle.y()
+						+ (handle.height() - height) / 2;
+					p.drawRoundedRect(
+						QRect(x, y, width, height),
+						width / 2.,
+						width / 2.);
+				};
+				p.setBrush(_activeWaveformBar);
+				drawInner(trimLeftHandleRect);
+				drawInner(trimRightHandleRect);
+				p.setBrush(_st.bg);
+				const auto lineTop = trimLeftHandleRect.y();
+				const auto lineHeight = trimLeftHandleRect.height();
+				const auto leftLineX = trimFrameRect.x();
+				const auto rightLineX = rect::right(trimFrameRect);
+				if (lineHeight > 0) {
+					p.fillRect(leftLineX, lineTop, 1, lineHeight, _st.bg);
+					if (rightLineX != leftLineX) {
+						p.fillRect(
+							rightLineX,
+							lineTop,
+							1,
+							lineHeight,
+							_st.bg);
+					}
+				}
+			}
+
+			const auto controlRect = shownControlRect();
+			if (!controlRect.isEmpty()) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(_st.cancelActive);
+				p.drawRoundedRect(
+					controlRect,
+					controlRect.height() / 2.,
+					controlRect.height() / 2.);
+
+				const auto textOpacity = controlTextOpacity(controlRect);
+				if (textOpacity > 0.) {
+					p.save();
+					p.setClipRect(controlRect);
+					p.setOpacity(p.opacity() * textOpacity);
+					p.setFont(_durationFont);
+					p.setPen(st::historyRecordVoiceFgActiveIcon);
+					const auto ascent = _durationFont->ascent;
+					const auto left = controlIconLeft(controlRect)
+						+ controlRect.height();
+					const auto top = controlRect.y()
+						+ (controlRect.height() - ascent) / 2;
+					p.drawText(
+						QRect(left, top, _durationWidth, ascent),
+						style::al_left,
+						_duration);
+					p.restore();
+				}
+			}
+		}
+	}
 }
 
 void ListenWrap::initPlayButton() {
@@ -1554,10 +1550,11 @@ void ListenWrap::initPlayProgress() {
 					updateDurationText();
 				} else {
 					_duration = FormatTrimDuration(crl::time(base::SafeRound(
-						_originalDuration * handleProgress)));
+						fullDuration() * handleProgress)));
 					_durationWidth = _durationFont->width(_duration);
 				}
 				updateTrimGeometry();
+				_resumeCut.cancel();
 				publishTrim(!isRelease);
 				updateControlGeometry();
 				_playProgress = anim::value(handleProgress, handleProgress);
@@ -1608,7 +1605,7 @@ float64 ListenWrap::trimProgressFromPosition(int x) const {
 
 float64 ListenWrap::minimumTrimProgress() const {
 	const auto samplesProgress = [&] {
-		const auto samples = int((_data->duration
+		const auto samples = int((fullDuration()
 			* ::Media::Player::kDefaultFrequency) / crl::time(1000));
 		if (samples <= 0) {
 			return 0.;
@@ -1644,6 +1641,10 @@ float64 ListenWrap::minimumControlTrimProgress() const {
 	return std::clamp(float64(minControlWidth) / previewRange, 0., 1.);
 }
 
+crl::time ListenWrap::fullDuration() const {
+	return _video ? _originalDuration : _data->duration;
+}
+
 crl::time ListenWrap::selectedDuration() const {
 	if (!canTrim()) {
 		return _data->duration;
@@ -1651,7 +1652,7 @@ crl::time ListenWrap::selectedDuration() const {
 	if (const auto range = selectedTrimRange()) {
 		return std::max(crl::time(0), range->till - range->from);
 	}
-	return _data->duration;
+	return fullDuration();
 }
 
 std::optional<ListenWrap::TrimRange> ListenWrap::selectedTrimRange() const {
@@ -1663,10 +1664,7 @@ std::optional<ListenWrap::TrimRange> ListenWrap::selectedTrimRange() const {
 	if ((left <= 0.) && (right >= 1.)) {
 		return std::nullopt;
 	}
-	const auto duration = _video
-		? _originalDuration
-		: _data->duration;
-	const auto currentSamples = int((duration
+	const auto currentSamples = int((fullDuration()
 		* ::Media::Player::kDefaultFrequency) / crl::time(1000));
 	if (currentSamples <= 0) {
 		return std::nullopt;
@@ -1687,7 +1685,7 @@ std::optional<ListenWrap::TrimRange> ListenWrap::selectedTrimRange() const {
 }
 
 ListenWrap::TrimBoundaries ListenWrap::selectedTrimBoundaries() const {
-	const auto dur = _video ? _originalDuration : _data->duration;
+	const auto dur = fullDuration();
 	if (const auto range = selectedTrimRange(); range && (dur > 0)) {
 		const auto left = std::clamp(float64(range->from) / dur, 0., 1.);
 		const auto right = std::clamp(float64(range->till) / dur, left, 1.);
@@ -1884,6 +1882,7 @@ void ListenWrap::publishTrim(bool dragging) {
 }
 
 bool ListenWrap::applyTrimBeforeSend() {
+	_resumeCut.cancel();
 	if (!canTrim()) {
 		return true;
 	}
@@ -1914,7 +1913,7 @@ bool ListenWrap::applyTrimBeforeSend() {
 	const auto selectedSamples = int((selected
 		* ::Media::Player::kDefaultFrequency) / crl::time(1000));
 	if (selectedSamples < kMinSamples) {
-		return _video;
+		return false;
 	}
 	if (_video) {
 		const auto [waveLeft, waveRight] = selectedTrimBoundaries();
@@ -1925,18 +1924,13 @@ bool ListenWrap::applyTrimBeforeSend() {
 		if (isInPlayer()) {
 			::Media::Player::instance()->stop(AudioMsgId::Type::Voice, true);
 		}
-		if (!_data->videoSource) {
-			_data->videoSource
-				= std::make_shared<::Media::Encode::VideoSource>();
-		}
-		auto &source = *_data->videoSource;
-		source.path.clear();
-		source.bytes = _data->content;
-		source.from = from;
-		source.till = till;
-		source.mode = ::Media::Encode::VideoSource::Mode::Mp4;
-		source.removeAudio = false;
-		source.silentAudio = false;
+		_data->videoSource = std::make_shared<::Media::Encode::VideoSource>(
+			::Media::Encode::VideoSource{
+				.bytes = _data->content,
+				.from = from,
+				.till = till,
+				.mode = ::Media::Encode::VideoSource::Mode::RoundVideoSend,
+			});
 		_data->duration = selected;
 		if (!waveform.isEmpty()) {
 			_data->waveform = std::move(waveform);
@@ -1988,33 +1982,37 @@ bool ListenWrap::trimSelected() const {
 	return selectedTrimRange().has_value();
 }
 
-QImage ListenWrap::grabSendAnimationCache() {
+VoiceRecordCut &ListenWrap::resumeCut() {
+	return _resumeCut;
+}
+
+void ListenWrap::prepareSendAnimation() {
 	if (_waveformBgRect.isEmpty()) {
-		return QImage();
+		_sendAnimationCache = QImage();
+		return;
 	}
 	const auto cacheRect = _waveformBgRect
 		- style::margins(_st.remove.width, 0, _send->width(), 0);
 	if (cacheRect.isEmpty()) {
-		return QImage();
+		_sendAnimationCache = QImage();
+		return;
 	}
 	const auto deleteVisible = _delete->isVisible();
 	if (deleteVisible) {
 		_delete->hide();
 	}
-	auto result = Ui::GrabWidgetToImage(_parent, cacheRect);
+	_sendAnimationCache = Ui::GrabWidgetToImage(_parent, cacheRect);
 	if (deleteVisible) {
 		_delete->show();
 	}
-	return result;
 }
 
-void ListenWrap::setSendAnimationCache(QImage cache) {
-	if (cache.isNull()) {
+void ListenWrap::startSendAnimation() {
+	if (_sendAnimationCache.isNull()) {
 		return;
 	}
-	_sendAnimationCache = std::move(cache);
 	_useSendAnimationCache = true;
-	if (_playPauseButton->isVisible()) {
+	if (!_playPauseButton->isHidden()) {
 		_playPauseButton->hide();
 		_playPauseHiddenForSendAnimation = true;
 	}
@@ -2464,6 +2462,9 @@ QPoint CancelButton::prepareRippleStartPosition() const {
 }
 
 void CancelButton::requestPaintProgress(float64 progress) {
+	if (_showProgress.current() == progress) {
+		return;
+	}
 	_showProgress = progress;
 	update();
 }
@@ -2479,7 +2480,10 @@ VoiceRecordBar::VoiceRecordBar(
 , _lock(std::make_unique<RecordLock>(_outerContainer, _st.lock))
 , _level(std::make_unique<VoiceRecordButton>(_outerContainer, _st))
 , _cancel(std::make_unique<CancelButton>(this, _st, descriptor.recorderHeight))
-, _startTimer([=] { startRecording(); })
+, _startTimer([=] {
+	FocusComposer(parentWidget(), _outerContainer);
+	startRecording();
+})
 , _message(
 	st::historyRecordTextStyle,
 	(!descriptor.customCancelText.isEmpty()
@@ -2510,6 +2514,10 @@ VoiceRecordBar::~VoiceRecordBar() {
 	if (isActive()) {
 		stopRecording(StopType::Cancel);
 	}
+
+	// The composer is half-destroyed here, it must not hear the close.
+	_listenChanges.fire_done();
+	_listen = nullptr;
 }
 
 void VoiceRecordBar::updateMessageGeometry() {
@@ -2643,40 +2651,6 @@ void VoiceRecordBar::init() {
 		updateMessageGeometry();
 	}, lifetime());
 
-	paintRequest(
-	) | rpl::on_next([=](const QRect &clip) {
-		auto p = QPainter(this);
-		if (_showAnimation.animating()) {
-			p.setOpacity(showAnimationRatio());
-		}
-		if (_backgroundRect) {
-			_backgroundRect->paint(p, rect());
-		} else {
-			p.fillRect(clip, _st.bg);
-		}
-
-		p.setOpacity(std::min(p.opacity(), 1. - showListenAnimationRatio()));
-		const auto opacity = p.opacity();
-		_cancel->requestPaintProgress(_lock->isStopState()
-			? (opacity * _lock->lockToStopProgress())
-			: 0.);
-
-		if (!opacity) {
-			return;
-		}
-		if (clip.intersects(_messageRect)) {
-			// The message should be painted first to avoid flickering.
-			drawMessage(p, activeAnimationRatio());
-		}
-		if (clip.intersects(_durationRect)) {
-			drawDuration(p);
-		}
-		if (clip.intersects(_redCircleRect)) {
-			// Should be the last to be drawn.
-			drawRedCircle(p);
-		}
-	}, lifetime());
-
 	_inField.changes(
 	) | rpl::on_next([=](bool value) {
 		activeAnimate(value);
@@ -2702,13 +2676,11 @@ void VoiceRecordBar::init() {
 		_showLockAnimation.start(std::move(callback), from, to, duration);
 	}, lifetime());
 
-	const auto setLevelAsSend = [=] {
+	const auto setLevelAsSend = [=](Fn<void()> callback) {
 		_level->setType(VoiceRecordButton::Type::Send);
 
 		_level->clicks(
-		) | rpl::on_next([=] {
-			stop(true);
-		}, _recordingLifetime);
+		) | rpl::on_next([=] { callback(); }, _recordingLifetime);
 
 		rpl::single(
 			false
@@ -2728,23 +2700,46 @@ void VoiceRecordBar::init() {
 		update();
 	};
 
+	const auto pauseCallback = [=](float64 value) {
+		paintShowListenCallback(value);
+		if (value == 1.) {
+			_recordingLifetime.destroy();
+		}
+	};
+
 	_lock->setClickedCallback([=] {
 		if (isListenState()) {
-			if (!applyListenTrimForResume()) {
+			if (_showAnimation.animating()
+				|| _listen->resumeCut().pending()
+				|| !applyListenTrimForResume()) {
 				return;
 			}
-			startRecording();
-			_showListenAnimation.stop();
-			_showListenAnimation.start([=](float64 value) {
-				_listen->requestPaintProgress(1.);
-				paintShowListenCallback(value);
-				if (!value) {
-					_listen = nullptr;
-					_data = {};
-				}
-			}, 1., 0., st::universalDuration * 2);
-			setLevelAsSend();
-
+			_listen->resumeCut().resume(_videoRecorder.get(), _data, [=] {
+				return _paused.current()
+					&& !_showAnimation.animating()
+					&& !_discardBox;
+			}, [=](std::optional<Ui::RoundVideoResult> prefix) {
+				startRecording(std::move(prefix));
+				_showListenAnimation.stop();
+				_showListenAnimation.start([=](float64 value) {
+					_listen->requestPaintProgress(1.);
+					paintShowListenCallback(value);
+					if (!value) {
+						_listen = nullptr;
+						_data = {};
+					}
+				}, 1., 0., st::universalDuration * 2);
+				setLevelAsSend([=] {
+					if (!_paused.current() || _pauseInsteadSend) {
+						stop(true);
+						return;
+					}
+					_showAnimation.stop();
+					_showListenAnimation.stop();
+					pauseCallback(1.);
+					requestToSendWithOptions({});
+				});
+			});
 			return;
 		}
 		if (!_lock->isStopState()) {
@@ -2763,18 +2758,11 @@ void VoiceRecordBar::init() {
 			return;
 		}
 
-		const auto to = 1.;
-		auto callback = [=](float64 value) {
-			paintShowListenCallback(value);
-			if (to == value) {
-				_recordingLifetime.destroy();
-			}
-		};
 		_showListenAnimation.stop();
 		_showListenAnimation.start(
-			std::move(callback),
+			pauseCallback,
 			0.,
-			to,
+			1.,
 			st::universalDuration);
 	}, lifetime());
 
@@ -2791,7 +2779,7 @@ void VoiceRecordBar::init() {
 		}
 		updateTTLGeometry(TTLAnimationType::RightTopStatic, 0);
 
-		setLevelAsSend();
+		setLevelAsSend([=] { stop(true); });
 
 		auto callback = [=](float64 value) {
 			_lock->requestPaintLockToStopProgress(value);
@@ -2842,6 +2830,7 @@ void VoiceRecordBar::init() {
 	}) | rpl::on_next([=] {
 		_listen->stopRequests(
 		) | rpl::take(1) | rpl::on_next([=] {
+			*_deleted = true;
 			hideAnimated();
 		}, _listen->lifetime());
 
@@ -2851,6 +2840,7 @@ void VoiceRecordBar::init() {
 	}, lifetime());
 
 	_cancel->setClickedCallback([=] {
+		*_deleted = true;
 		hideAnimated();
 	});
 
@@ -2939,11 +2929,13 @@ void VoiceRecordBar::visibilityAnimate(bool show, Fn<void()> &&callback) {
 		st::universalDuration);
 }
 
-void VoiceRecordBar::setStartRecordingFilter(
+void VoiceRecordBar::setRecordingCallbacks(
 		Fn<PeerData*()> peer,
-		FilterCallback &&callback) {
+		Fn<FullMsgId()> replyTo,
+		FilterCallback &&startFilter) {
 	_peer = std::move(peer);
-	_startRecordingFilter = std::move(callback);
+	_replyTo = std::move(replyTo);
+	_startRecordingFilter = std::move(startFilter);
 }
 
 bool VoiceRecordBar::recordForbidden(bool round) const {
@@ -2958,6 +2950,16 @@ bool VoiceRecordBar::recordTextOnly() const {
 
 PeerData *VoiceRecordBar::currentPeer() const {
 	return _peer ? _peer() : nullptr;
+}
+
+FullMsgId VoiceRecordBar::groupEphemeralReply() const {
+	const auto peer = currentPeer();
+	if (!peer || !_replyTo || !(peer->isChat() || peer->isMegagroup())) {
+		return {};
+	}
+	const auto id = _replyTo();
+	const auto &ephemeral = peer->session().ephemeralMessages();
+	return ephemeral.isEphemeralBotReply(id) ? id : FullMsgId();
 }
 
 bool VoiceRecordBar::startRefused() {
@@ -3056,11 +3058,17 @@ void VoiceRecordBar::startRecordingAndLock(bool round) {
 	startRecording();
 }
 
-void VoiceRecordBar::startRecording() {
+void VoiceRecordBar::startRecording(
+		std::optional<Ui::RoundVideoResult> prefix) {
 	if (isRecording()) {
 		return;
 	}
-	auto appearanceCallback = [=] {
+	_privateReplyAtSend = std::nullopt;
+	if (!_paused.current()) {
+		_deleted = std::make_shared<bool>(false);
+		_recordingPeer = currentPeer();
+	}
+	auto appearanceCallback = [=, prefix = std::move(prefix)]() mutable {
 		if (_showAnimation.animating()) {
 			return;
 		}
@@ -3084,7 +3092,7 @@ void VoiceRecordBar::startRecording() {
 			if (_videoRecorder) {
 				instance()->pause(false, nullptr);
 				_videoRecorder->resume({
-					.video = std::move(_data),
+					.video = prefix ? std::move(*prefix) : std::move(_data),
 				});
 				clearResumePrefix();
 			} else {
@@ -3254,7 +3262,8 @@ void VoiceRecordBar::startRecording() {
 					&& !(_liveText && _liveText->handlesKeys())
 					&& Ui::ShouldSubmit(
 						static_cast<QKeyEvent*>(e.get()),
-						Core::App().settings().sendSubmitWay())) {
+						Core::App().settings().sendSubmitWay())
+					&& KeyMeantForComposer(parentWidget(), _outerContainer)) {
 					stop(true);
 					return Result::Cancel;
 				}
@@ -3264,11 +3273,9 @@ void VoiceRecordBar::startRecording() {
 			}
 		};
 
-		_keyFilterInRecordingState = base::unique_qptr{
-			base::install_event_filter(
-				QCoreApplication::instance(),
-				std::move(keyFilterCallback)).get()
-		};
+		_keyFilterInRecordingState.reset(base::install_event_filter(
+			KeyPressSource(this),
+			std::move(keyFilterCallback)).get());
 	}, lifetime());
 }
 
@@ -3353,11 +3360,14 @@ void VoiceRecordBar::stop(bool send) {
 		return;
 	}
 	const auto ttlBeforeHide = peekTTLState();
+	if (send && !_privateReplyAtSend) {
+		_privateReplyAtSend = groupEphemeralReply();
+	}
 	auto disappearanceCallback = [=] {
-		hide();
-
 		const auto type = send ? StopType::Send : StopType::Cancel;
 		stopRecording(type, ttlBeforeHide);
+
+		hide();
 	};
 	visibilityAnimate(false, std::move(disappearanceCallback));
 }
@@ -3375,6 +3385,7 @@ void VoiceRecordBar::finish() {
 	_lockToStopAnimation.stop();
 	_showListenAnimation.stop();
 
+	_level->hide();
 	_listen = nullptr;
 
 	[[maybe_unused]] const auto s = takeTTLState();
@@ -3397,10 +3408,25 @@ void VoiceRecordBar::hideFast() {
 }
 
 void VoiceRecordBar::dismiss() {
+	_startTimer.cancel();
+	_recordingTipRequire = 0;
+	if (isHidden()) {
+		return;
+	}
+	const auto active = isActive();
 	auto ghost = _liveText ? _liveText->createGhost() : nullptr;
 	hideFast();
 	_liveTextGhost = std::move(ghost);
-	::Media::Capture::instance()->stop();
+	if (_videoRecorder) {
+		_videoRecorder->hide();
+	}
+	if (active) {
+		::Media::Capture::instance()->stop();
+	}
+}
+
+void VoiceRecordBar::discardPendingResults() {
+	invalidate_weak_ptrs(&_resultGuard);
 }
 
 void VoiceRecordBar::clearResumePrefix() {
@@ -3490,8 +3516,15 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 	} else if (type == StopType::Listen) {
 		if (const auto recorder = _videoRecorder.get()) {
 			const auto weak = base::make_weak(recorder);
+			const auto guard = base::make_weak(&_resultGuard);
 			recorder->pause([=](Ui::RoundVideoResult data) {
 				crl::on_main(weak, [=, data = std::move(data)]() mutable {
+					if (!guard) {
+						return;
+					} else if (data.content.isEmpty()) {
+						stop(false);
+						return;
+					}
 					window()->raise();
 					window()->activateWindow();
 
@@ -3520,7 +3553,8 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 			instance()->pause(true);
 		} else {
 			const auto recognizer = base::make_weak(_recognizer);
-			instance()->pause(true, crl::guard(this, [=](Result &&data) {
+			instance()->pause(true, crl::guard(&_resultGuard, [=](
+					Result &&data) {
 				if (isHidden()) {
 					return;
 				}
@@ -3562,11 +3596,18 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 			}));
 		}
 	} else if (type == StopType::Send) {
+		const auto weak = base::make_weak(this);
+		const auto peer = _recordingPeer;
+		const auto privateReply = _privateReplyAtSend;
+		const auto outdated = [=] {
+			return !weak || (weak->currentPeer() != peer)
+				|| (weak->groupEphemeralReply() != privateReply);
+		};
 		if (_videoRecorder) {
-			const auto weak = base::make_weak(this);
+			const auto guard = base::make_weak(&_resultGuard);
 			_videoRecorder->hide([=](Ui::RoundVideoResult data) {
 				crl::on_main([=, data = std::move(data)]() mutable {
-					if (weak) {
+					if (guard) {
 						window()->raise();
 						window()->activateWindow();
 						const auto options = Api::SendOptions{
@@ -3580,12 +3621,13 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 							.duration = data.duration,
 							.options = options,
 							.video = true,
+							.outdated = outdated,
 						});
 					}
 				});
 			});
 		}
-		instance()->stop(crl::guard(this, [=](Result &&data) {
+		instance()->stop(crl::guard(&_resultGuard, [=](Result &&data) {
 			_pausedRawDuration = 0;
 			auto combined = mergeWithResumePrefix(
 				ToRoundVideoResult(std::move(data)));
@@ -3609,8 +3651,45 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				.waveform = _data.waveform,
 				.duration = _data.duration,
 				.options = options,
+				.outdated = outdated,
 			});
 		}));
+	}
+}
+
+void VoiceRecordBar::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	if (_showAnimation.animating()) {
+		p.setOpacity(showAnimationRatio());
+	}
+	if (_backgroundRect) {
+		_backgroundRect->paint(p, rect());
+	} else {
+		p.fillRect(e->rect(), _st.bg);
+	}
+
+	p.setOpacity(std::min(p.opacity(), 1. - showListenAnimationRatio()));
+	const auto opacity = p.opacity();
+	_cancel->requestPaintProgress(_lock->isStopState()
+		? (opacity * _lock->lockToStopProgress())
+		: 0.);
+
+	if (opacity) {
+		const auto &region = e->region();
+		if (region.intersects(_messageRect)) {
+			// The message should be painted first to avoid flickering.
+			drawMessage(p, activeAnimationRatio());
+		}
+		if (region.intersects(_durationRect)) {
+			drawDuration(p);
+		}
+		if (region.intersects(_redCircleRect)) {
+			// Should be the last to be drawn.
+			drawRedCircle(p);
+		}
+	}
+	if (_listen) {
+		_listen->paint(p);
 	}
 }
 
@@ -3667,14 +3746,22 @@ void VoiceRecordBar::drawMessage(QPainter &p, float64 recordActive) {
 }
 
 void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
-	if (isListenState() && !voiceSendRefused()) {
-		auto cache = _listen->grabSendAnimationCache();
+	if (isListenState()
+		&& _paused.current()
+		&& !_showAnimation.animating()
+		&& !voiceSendRefused()) {
+		_listen->prepareSendAnimation();
 		if (!applyListenTrimForResume()) {
 			return;
 		}
-		_listen->setSendAnimationCache(std::move(cache));
-		if (takeTTLState()) {
+		const auto deleted = _deleted;
+		const auto outdated = std::make_shared<bool>(false);
+		if (peekTTLState()) {
 			options.ttlSeconds = std::numeric_limits<int>::max();
+		} else if (_ttlButton) {
+			_ttlButton->addClickHandler([=] {
+				*outdated = peekTTLState();
+			});
 		}
 		_sendVoiceRequests.fire({
 			.bytes = _data.content,
@@ -3683,6 +3770,8 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			.options = options,
 			.video = _recordingVideo,
 			.videoSource = _data.videoSource,
+			.outdated = [=] { return *deleted || *outdated; },
+			.preview = base::make_weak(_listen),
 		});
 	}
 }
@@ -3812,10 +3901,18 @@ float64 VoiceRecordBar::activeAnimationRatio() const {
 	return _activeAnimation.value(_inField.current() ? 1. : 0.);
 }
 
-void VoiceRecordBar::clearListenState() {
-	if (isListenState()) {
-		hideAnimated();
+void VoiceRecordBar::clearListenState(
+		const base::weak_ptr<ListenWrap> &preview) {
+	if (!isListenState()
+		|| (preview.get() != _listen.get())
+		|| !_paused.current()
+		|| _showAnimation.animating()
+		|| _listen->resumeCut().resumed(_data.videoSource)) {
+		return;
 	}
+	_listen->startSendAnimation();
+	[[maybe_unused]] const auto s = takeTTLState();
+	hideAnimated();
 }
 
 float64 VoiceRecordBar::showAnimationRatio() const {
@@ -3878,6 +3975,10 @@ void VoiceRecordBar::installListenStateFilter() {
 			const auto isSpace = (key == Qt::Key_Space);
 			const auto isEnter = (key == Qt::Key_Enter
 				|| key == Qt::Key_Return);
+			if ((!isSpace && !isEnter)
+				|| !KeyMeantForComposer(parentWidget(), _outerContainer)) {
+				return Result::Continue;
+			}
 			if (isSpace && !keyEvent->isAutoRepeat() && _listen) {
 				_listen->playPause();
 				return Result::Cancel;
@@ -3893,7 +3994,7 @@ void VoiceRecordBar::installListenStateFilter() {
 	};
 
 	auto keyFilter = base::install_event_filter(
-		QCoreApplication::instance(),
+		KeyPressSource(this),
 		std::move(keyFilterCallback));
 
 	_listen->lifetime().make_state<base::unique_qptr<QObject>>(
@@ -3906,7 +4007,9 @@ void VoiceRecordBar::showDiscardBox(
 	if (!isActive() || _showAnimation.animating()) {
 		return;
 	}
-	auto sure = [=, callback = std::move(callback)](Fn<void()> &&close) {
+	auto sure = [=, deleted = _deleted, callback = std::move(callback)](
+			Fn<void()> &&close) {
+		*deleted = true;
 		if (animated == anim::type::instant) {
 			hideFast();
 			stopRecording(StopType::Cancel);
