@@ -266,7 +266,7 @@ void Sticker::draw(
 }
 
 void Sticker::paintStickerDisabled(
-        Painter &p,
+        QPainter &p,
         const PaintContext &context,
         const QRect &r) {
     

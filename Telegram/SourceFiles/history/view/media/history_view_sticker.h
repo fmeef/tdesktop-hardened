@@ -122,7 +122,7 @@ private:
 		const QRect &r);
         
     void paintStickerDisabled(
-        Painter &p,
+        QPainter &p,
         const PaintContext &context,
         const QRect &r);
 

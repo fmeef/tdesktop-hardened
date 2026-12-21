@@ -28,6 +28,10 @@ constexpr auto kInitialVideoQuality = 480; // Start with SD.
 constexpr auto kMinIvZoom = 25;
 constexpr auto kMaxIvZoom = 400;
 constexpr auto kLanguageCodesFormat = qint32(1);
+constexpr auto kLastLegacyForkLayoutVersion = 7005003;
+constexpr auto kHideAnimatedStickersPref = "hide_animated_stickers";
+constexpr auto kHideAllLottiePref = "hide_all_lottie";
+constexpr auto kDisableWidgetsPref = "disable_widgets";
 
 [[nodiscard]] QString SerializeLanguage(QLocale::Language language) {
 	return (language > QLocale::C)
@@ -231,6 +235,13 @@ QByteArray Settings::serialize() const {
 	LogPosition(_callPanelPosition, u"CallPanel"_q);
 	const auto proxy = _proxy.serialize();
 	const auto skipLanguages = _skipTranslationLanguages.current();
+	auto prefs = _prefs;
+	const auto storeBool = [&](const char *key, bool value) {
+		prefs[QByteArray(key)] = value ? "\x1"_q : QByteArray();
+	};
+	storeBool(kHideAnimatedStickersPref, _hideAnimatedStickers.current());
+	storeBool(kHideAllLottiePref, _hideAllLottie.current());
+	storeBool(kDisableWidgetsPref, _disableWidgets.current());
 
 	auto recentEmojiPreloadGenerated = std::vector<RecentEmojiPreload>();
 	if (_recentEmojiPreload.empty()) {
@@ -399,15 +410,10 @@ QByteArray Settings::serialize() const {
 		+ sizeof(qint32) // _usePlatformTranslation
 		+ sizeof(qint32); // _systemTextReplace
 	size += sizeof(quint32); // _prefs count
-	for (const auto &[key, value] : _prefs) {
+	for (const auto &[key, value] : prefs) {
 		size += Serialize::bytearraySize(key)
 			+ Serialize::bytearraySize(value);
 	}
-
-	size += sizeof(qint32); // _hideAnimatedStickers
-    size += sizeof(qint32); // _hideAllLottie
-    size += sizeof(qint32); // _disableWidgets
-	
 	size += sizeof(qint32) // _audioPlaybackSpeed
 		+ sizeof(qint32) // _mediaGridZoomStep
 		+ sizeof(qint32) // _pullToNextChannel
@@ -593,17 +599,14 @@ QByteArray Settings::serialize() const {
 			<< qint32(_systemAccentColorEnabled ? 1 : 0)
 			<< qint32(_usePlatformTranslation ? 1 : 0)
 			<< qint32(_systemTextReplace.current() ? 1 : 0);
-		stream << quint32(_prefs.size());
-		for (const auto &[key, value] : _prefs) {
+		stream << quint32(prefs.size());
+		for (const auto &[key, value] : prefs) {
 			stream << key << value;
 		}
 		stream << qint32(SerializePlaybackSpeed(_audioPlaybackSpeed.current()));
-    stream << qint32(_hideAnimatedStickers.current() ? 1 : 0);
-        stream << qint32(_hideAllLottie.current() ? 1 : 0);
 		stream << qint32(_mediaGridZoomStep);
 		stream << qint32(_pullToNextChannel.current() ? 1 : 0);
 		stream << qint32(_chatFiltersTabsMode.current());
-        stream << qint32(_disableWidgets.current()? 1 : 0);
 
 		stream << kLanguageCodesFormat;
 		stream << qint32(skipTranslationLanguageCodes.size());
@@ -755,14 +758,13 @@ void Settings::addFromSerialized(
 		: 0;
 	qint32 usePlatformTranslation = _usePlatformTranslation ? 1 : 0;
 	qint32 systemTextReplace = _systemTextReplace.current() ? 1 : 0;
-  qint32 hideAnimatedStickers = _hideAnimatedStickers.current() ? 1 : 0;
-  qint32 hideAllLottie = _hideAllLottie.current() ? 1 : 0;
+	qint32 hideAnimatedStickers = _hideAnimatedStickers.current() ? 1 : 0;
+	qint32 hideAllLottie = _hideAllLottie.current() ? 1 : 0;
+	qint32 disableWidgets = _disableWidgets.current() ? 1 : 0;
 	auto sendSilentByDefault = qint32(0);
 	qint32 languageCodesFormat = 0;
 	QStringList skipTranslationLanguageCodes;
 	QString translateToCode;
-    qint32 disableWidgets = _disableWidgets.current() ? 1 : 0;
-
 
 	stream >> themesAccentColors;
 	if (!stream.atEnd()) {
@@ -1151,15 +1153,15 @@ void Settings::addFromSerialized(
 		if (stream.status() == QDataStream::Ok) {
 			audioPlaybackSpeed = speed;
 		}
-	}   
-	if (!stream.atEnd()) {
-      stream >> hideAnimatedStickers;
-  }
-  
-  if (!stream.atEnd()) {
-      stream >> hideAllLottie;
-  }
-  
+	}
+	const auto legacyForkLayout = !readPrefGeneric(kHideAllLottiePref)
+		&& (writerVersion <= kLastLegacyForkLayoutVersion);
+	if (legacyForkLayout && !stream.atEnd()) {
+		stream >> hideAnimatedStickers;
+	}
+	if (legacyForkLayout && !stream.atEnd()) {
+		stream >> hideAllLottie;
+	}
 	if (!stream.atEnd()) {
 		auto step = qint32();
 		stream >> step;
@@ -1167,15 +1169,15 @@ void Settings::addFromSerialized(
 			_mediaGridZoomStep = step;
 		}
 	}
-
 	if (!stream.atEnd()) {
 		stream >> pullToNextChannel;
 	}
-
 	if (!stream.atEnd()) {
 		stream >> chatFiltersTabsMode;
 	}
-
+	if (legacyForkLayout && !stream.atEnd()) {
+		stream >> disableWidgets;
+	}
 	if (!stream.atEnd()) {
 		auto tail = stream.device()->readAll();
 		auto tailStream = QDataStream(&tail, QIODevice::ReadOnly);
@@ -1211,11 +1213,6 @@ void Settings::addFromSerialized(
 			tailStream >> sendSilentByDefault;
 		}
 	}
-    
-    if (!stream.atEnd()) {
-        stream >> disableWidgets;
-    }
-
 	if (stream.status() != QDataStream::Ok) {
 		LOG(("App Error: "
 			"Bad data for Core::Settings::constructFromSerialized()"));
@@ -1528,9 +1525,15 @@ void Settings::addFromSerialized(
 	_chatFiltersHorizontal = (chatFiltersHorizontal == 1);
 	_quickDialogAction = Dialogs::Ui::QuickDialogAction(quickDialogAction);
 	_notificationsVolume = notificationsVolume;
-  _hideAnimatedStickers = (hideAnimatedStickers == 1);
-  _hideAllLottie = (hideAllLottie == 1);
-  _disableWidgets = (disableWidgets == 1);
+	_hideAnimatedStickers = readPref<bool>(
+		kHideAnimatedStickersPref,
+		hideAnimatedStickers == 1);
+	_hideAllLottie = readPref<bool>(
+		kHideAllLottiePref,
+		hideAllLottie == 1);
+	_disableWidgets = readPref<bool>(
+		kDisableWidgetsPref,
+		disableWidgets == 1);
 	_sendSilentByDefault = (sendSilentByDefault == 1);
 }
 
